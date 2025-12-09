@@ -1,0 +1,634 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Wenwer's Blessing | Interactive Christmas Tree</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Import Map to handle dependencies without a bundler -->
+    <script type="importmap">
+        {
+            "imports": {
+                "react": "https://esm.sh/react@18.2.0",
+                "react/jsx-runtime": "https://esm.sh/react@18.2.0/jsx-runtime",
+                "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+                "three": "https://esm.sh/three@0.160.0",
+                "@react-three/fiber": "https://esm.sh/@react-three/fiber@8.15.14?external=react,react-dom,three",
+                "@react-three/drei": "https://esm.sh/@react-three/drei@9.96.1?external=react,react-dom,three,@react-three/fiber",
+                "@react-three/postprocessing": "https://esm.sh/@react-three/postprocessing@2.16.0?external=react,react-dom,three,@react-three/fiber",
+                "maath/random/dist/maath-random.esm": "https://esm.sh/maath@0.10.7/random/dist/maath-random.esm?external=react,react-dom,three",
+                "uuid": "https://esm.sh/uuid@9.0.1"
+            }
+        }
+    </script>
+
+    <!-- Babel for JSX compilation in browser -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&family=Great+Vibes&display=swap');
+
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #020617; /* Midnight */
+            font-family: 'Cinzel', serif;
+        }
+
+        #root {
+            width: 100%;
+            height: 100%;
+        }
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 0px; }
+
+        .fade-in {
+            animation: fadeIn 1.5s ease-out forwards;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        
+        .glass-panel {
+            background: rgba(2, 6, 23, 0.4);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+    </style>
+<link rel="stylesheet" href="/index.css">
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useRef, useMemo, useEffect, Suspense } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import * as THREE from 'three';
+        import { Canvas, useFrame, useThree } from '@react-three/fiber';
+        import { 
+            OrbitControls, 
+            Text, 
+            Float, 
+            Environment, 
+            PerspectiveCamera, 
+            Stars,
+            Center
+        } from '@react-three/drei';
+        import { EffectComposer, Bloom, Noise, Vignette } from '@react-three/postprocessing';
+        import * as random from 'maath/random/dist/maath-random.esm';
+
+        // --- Configuration & Constants ---
+        
+        const COLORS = {
+            midnight: '#020617',
+            ice: '#38bdf8', 
+            snow: '#ffffff',
+            gold: '#ffab00', // Highly Saturated Amber/Gold
+            deepBlue: '#2563eb', // Vivid Electric Blue
+            neonWhite: '#ffffff'
+        };
+
+        const CONFIG = {
+            blueCubeCount: 1300, // Equalized count
+            goldCubeCount: 1300, // Equalized count
+            roundCount: 800,
+            starCount: 300,
+            spiralParticleCount: 2000, 
+            spiralStarCount: 350, 
+            textCount: 100, 
+            treeHeight: 18,
+            treeRadius: 7,
+            scatterRadius: 45,
+            transitionSpeed: 1.2,
+        };
+
+        const PHRASES = [
+            "Merry Christmas", 
+            "I Love U"
+        ];
+
+        // --- Math Helpers ---
+
+        const generateConeVolumePositions = (count, height, maxRadius) => {
+            const positions = new Float32Array(count * 3);
+            for (let i = 0; i < count; i++) {
+                const y = (Math.random() - 0.5) * height; 
+                const normalizedY = (y + height / 2) / height; 
+                const rAtY = (1 - normalizedY) * maxRadius;
+                // Power 0.9 pushes particles slightly outward to surface, 0.5 is uniform volume
+                const r = Math.sqrt(Math.random()) * rAtY * 0.9; 
+                const theta = Math.random() * Math.PI * 2;
+
+                positions[i * 3] = r * Math.cos(theta);
+                positions[i * 3 + 1] = y;
+                positions[i * 3 + 2] = r * Math.sin(theta);
+            }
+            return positions;
+        };
+
+        const generateScatterPositions = (count) => {
+            return random.inSphere(new Float32Array(count * 3), { radius: CONFIG.scatterRadius });
+        };
+
+        // --- Components ---
+
+        // Helper Geometry for Stars
+        const useStarGeometry = (scale = 1) => {
+            return useMemo(() => {
+                const shape = new THREE.Shape();
+                const points = 5;
+                const outer = 1 * scale; 
+                const inner = 0.4 * scale; 
+                for (let i = 0; i < points * 2; i++) {
+                    const r = (i % 2 === 0) ? outer : inner;
+                    const a = (i / (points * 2)) * Math.PI * 2 - Math.PI / 2;
+                    const x = Math.cos(a) * r;
+                    const y = Math.sin(a) * r;
+                    if (i === 0) shape.moveTo(x, y);
+                    else shape.lineTo(x, y);
+                }
+                shape.closePath();
+                return new THREE.ExtrudeGeometry(shape, { depth: 0.2 * scale, bevelEnabled: false });
+            }, [scale]);
+        };
+
+        // 1. Spiral Particle Strand & Spiral Stars
+        const SpiralParticles = ({ isTreeShape, type = 'line' }) => {
+            const meshRef = useRef();
+            const count = type === 'line' ? CONFIG.spiralParticleCount : CONFIG.spiralStarCount;
+
+            const curve = useMemo(() => {
+                const points = [];
+                const loops = 7;
+                const height = CONFIG.treeHeight + 2; 
+                const radiusBase = CONFIG.treeRadius + 0.5;
+                const res = 150;
+                for (let i = 0; i <= res; i++) {
+                    const t = i / res;
+                    const y = -height/2 + t * height;
+                    const r = (1 - t) * radiusBase;
+                    const angle = t * Math.PI * 2 * loops;
+                    points.push(new THREE.Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r));
+                }
+                return new THREE.CatmullRomCurve3(points);
+            }, []);
+
+            const treeData = useMemo(() => {
+                const positions = new Float32Array(count * 3);
+                for(let i=0; i<count; i++) {
+                    // If stars, randomize position along curve slightly
+                    const offset = type === 'line' ? 0 : (Math.random() - 0.5) * 0.5;
+                    let t = i / count;
+                    if (type === 'star') t = Math.random(); // Random placement for stars
+
+                    const pt = curve.getPoint(t);
+                    positions[i*3] = pt.x + (type === 'star' ? (Math.random()-0.5) : 0);
+                    positions[i*3+1] = pt.y + (type === 'star' ? (Math.random()-0.5) : 0);
+                    positions[i*3+2] = pt.z + (type === 'star' ? (Math.random()-0.5) : 0);
+                }
+                return positions;
+            }, [curve, count, type]);
+
+            const scatterData = useMemo(() => generateScatterPositions(count), [count]);
+            const dummy = useMemo(() => new THREE.Object3D(), []);
+            const starGeo = useStarGeometry(0.5); 
+
+            const progress = useRef(0);
+
+            useFrame((state, delta) => {
+                if (!meshRef.current) return;
+
+                const target = isTreeShape ? 1 : 0;
+                progress.current = THREE.MathUtils.lerp(progress.current, target, delta * CONFIG.transitionSpeed);
+                const t = progress.current;
+                const heightTotal = CONFIG.treeHeight + 2;
+                
+                for(let i=0; i<count; i++) {
+                    const ix = i * 3;
+                    const tx = treeData[ix];
+                    const ty = treeData[ix+1];
+                    const tz = treeData[ix+2];
+
+                    const sx = scatterData[ix];
+                    const sy = scatterData[ix+1];
+                    const sz = scatterData[ix+2];
+
+                    const x = THREE.MathUtils.lerp(sx, tx, t);
+                    const y = THREE.MathUtils.lerp(sy, ty, t);
+                    const z = THREE.MathUtils.lerp(sz, tz, t);
+
+                    dummy.position.set(x, y, z);
+                    
+                    if (type === 'line') {
+                        const scaleBase = THREE.MathUtils.lerp(0.08, 0.07, t); 
+                        dummy.scale.setScalar(scaleBase); 
+                    } else {
+                        // Stars: Linear scaling based on height logic
+                        // Normalize Height: 0 at bottom, 1 at top
+                        const hRatio = (ty + heightTotal / 2) / heightTotal;
+                        const clampedH = Math.max(0, Math.min(1, hRatio));
+
+                        // Scale from 0.8 (bottom) to 0.48 (top)
+                        const maxScaleAtHeight = THREE.MathUtils.lerp(0.8, 0.48, clampedH);
+                        const scaleBase = THREE.MathUtils.lerp(0.0, maxScaleAtHeight, t);
+                        
+                        dummy.scale.setScalar(scaleBase);
+                        
+                        // Much Slower spin (reduced by 80%)
+                        dummy.rotation.y += delta * 0.1; 
+                        dummy.rotation.x += delta * 0.04;
+                    }
+                    
+                    dummy.updateMatrix();
+                    meshRef.current.setMatrixAt(i, dummy.matrix);
+                }
+                meshRef.current.instanceMatrix.needsUpdate = true;
+                
+                if (t > 0.8) meshRef.current.rotation.y += delta * 0.1;
+                else meshRef.current.rotation.y += delta * 0.02;
+            });
+
+            return (
+                <instancedMesh ref={meshRef} args={[null, null, count]}>
+                    {type === 'line' ? <sphereGeometry args={[1, 8, 8]} /> : <primitive object={starGeo} attach="geometry"/>}
+                    <meshBasicMaterial 
+                        color={COLORS.neonWhite}
+                        toneMapped={false}
+                    />
+                </instancedMesh>
+            );
+        };
+
+        // 2. Shooting Stars (Unified Direction, Distant)
+        const ShootingStars = ({ isTreeShape }) => {
+            const count = 3; // Reduced count
+            const meshRef = useRef();
+            const lines = useMemo(() => new Array(count).fill(0).map(() => ({
+                pos: new THREE.Vector3(),
+                velocity: new THREE.Vector3(),
+                active: false,
+                delay: Math.random() * 8 // Increased delay variety
+            })), []);
+            
+            // Unified direction vector: Top-Right-Back to Bottom-Left-Front
+            const meteorDirection = new THREE.Vector3(-1, -1, 1).normalize();
+            
+            useFrame((state, delta) => {
+                if (!meshRef.current) return;
+                
+                meshRef.current.material.opacity = THREE.MathUtils.lerp(meshRef.current.material.opacity, isTreeShape ? 0.6 : 0, delta);
+
+                if (!isTreeShape && meshRef.current.material.opacity < 0.01) return;
+
+                const time = state.clock.elapsedTime;
+                
+                lines.forEach((line, i) => {
+                    if (!line.active) {
+                        if (time > line.delay && isTreeShape) {
+                            line.active = true;
+                            // Start further away
+                            const startX = 50 + Math.random() * 40;
+                            const startY = 40 + Math.random() * 20;
+                            const startZ = -50 - Math.random() * 40; // Further back
+                            line.pos.set(startX, startY, startZ);
+                            
+                            // Apply speed to the unified direction
+                            line.velocity.copy(meteorDirection).multiplyScalar(60 + Math.random() * 20);
+                            
+                            updateStar(meshRef.current, i, line);
+                        } else {
+                            const dummy = new THREE.Object3D();
+                            dummy.scale.set(0,0,0);
+                            dummy.updateMatrix();
+                            meshRef.current.setMatrixAt(i, dummy.matrix);
+                        }
+                    } else {
+                        line.pos.addScaledVector(line.velocity, delta);
+                        updateStar(meshRef.current, i, line);
+                        
+                        // Reset if too low
+                        if (line.pos.y < -30) {
+                            line.active = false;
+                            line.delay = time + 1.0 + Math.random() * 3; // Respawn delay
+                        }
+                    }
+                });
+                meshRef.current.instanceMatrix.needsUpdate = true;
+            });
+
+            const updateStar = (mesh, index, line) => {
+                const dummy = new THREE.Object3D();
+                dummy.position.copy(line.pos);
+                dummy.lookAt(line.pos.clone().add(line.velocity));
+                dummy.rotateX(Math.PI / 2);
+                dummy.scale.set(1, 8, 1); // Longer tail
+                dummy.updateMatrix();
+                mesh.setMatrixAt(index, dummy.matrix);
+            }
+
+            return (
+                <instancedMesh ref={meshRef} args={[null, null, count]}>
+                    <cylinderGeometry args={[0.08, 0, 4, 4]} />
+                    <meshBasicMaterial color={COLORS.ice} transparent opacity={0} />
+                </instancedMesh>
+            )
+        };
+
+        // 3. Top Star
+        const TopStar = ({ isTreeShape }) => {
+            const meshRef = useRef();
+            const starGeo = useStarGeometry(1);
+
+            useFrame((state, delta) => {
+                if (!meshRef.current) return;
+                const targetScale = isTreeShape ? 1 : 0;
+                meshRef.current.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), delta * 2);
+                meshRef.current.rotation.y += delta * 0.5;
+                if (isTreeShape) {
+                    // Raised position slightly (from 0.8 to 1.6)
+                    meshRef.current.position.y = (CONFIG.treeHeight / 2) + 1.6 + Math.sin(state.clock.elapsedTime * 2) * 0.1;
+                }
+            });
+
+            return (
+                <mesh ref={meshRef} position={[0, CONFIG.treeHeight/2, 0]} geometry={starGeo}>
+                    <meshStandardMaterial color={COLORS.gold} emissive={COLORS.gold} emissiveIntensity={2.0} toneMapped={false} />
+                </mesh>
+            );
+        };
+
+        // 4. Volume Particles (Generic)
+        const VolumeParticles = ({ isTreeShape, type, colorOverride, emissiveOverride, particleCount, emissionIntensity = 2.5 }) => {
+            const meshRef = useRef();
+            const count = particleCount;
+            
+            const treeData = useMemo(() => generateConeVolumePositions(count, CONFIG.treeHeight, CONFIG.treeRadius), [count]);
+            const scatterData = useMemo(() => generateScatterPositions(count), [count]);
+            const dummy = useMemo(() => new THREE.Object3D(), []);
+            const tinyStarGeometry = useStarGeometry(1); 
+
+            // Initialize random scales to add variation
+            const randomScales = useMemo(() => new Float32Array(count).map(() => 0.8 + Math.random() * 0.4), [count]);
+
+            const progress = useRef(0);
+
+            useFrame((state, delta) => {
+                if (!meshRef.current) return;
+                
+                const target = isTreeShape ? 1 : 0;
+                progress.current = THREE.MathUtils.lerp(progress.current, target, delta * CONFIG.transitionSpeed);
+                const t = progress.current;
+                const time = state.clock.elapsedTime;
+
+                for (let i = 0; i < count; i++) {
+                    const ix = i * 3;
+                    const x = THREE.MathUtils.lerp(scatterData[ix], treeData[ix], t);
+                    const y = THREE.MathUtils.lerp(scatterData[ix+1], treeData[ix+1], t);
+                    const z = THREE.MathUtils.lerp(scatterData[ix+2], treeData[ix+2], t);
+
+                    const hoverAmp = THREE.MathUtils.lerp(2.0, 0.1, t);
+                    const noiseX = Math.sin(time * 0.5 + i * 0.1) * hoverAmp;
+                    const noiseY = Math.cos(time * 0.5 + i * 0.2) * hoverAmp;
+
+                    dummy.position.set(x + noiseX, y + noiseY, z);
+                    
+                    let scale;
+                    if (type === 'cube') scale = 0.24 * randomScales[i];
+                    else if (type === 'round') scale = 0.09 * randomScales[i];
+                    else if (type === 'star') scale = 0.08 * randomScales[i]; 
+
+                    // Blink effect for non-cubes or randomly for cubes
+                    if (type !== 'cube') {
+                        const flash = Math.sin(time * 3 + i) > 0.5 ? 1.4 : 0.8;
+                        scale *= flash;
+                    }
+                    
+                    dummy.scale.setScalar(scale);
+                    dummy.rotation.set(time * 0.2 + i, time * 0.1, 0);
+                    dummy.updateMatrix();
+                    meshRef.current.setMatrixAt(i, dummy.matrix);
+                }
+                meshRef.current.instanceMatrix.needsUpdate = true;
+                
+                if (t > 0.9) meshRef.current.rotation.y += delta * 0.15;
+                else meshRef.current.rotation.y += delta * 0.02;
+            });
+
+            return (
+                <instancedMesh ref={meshRef} args={[null, null, count]}>
+                    {type === 'cube' && <boxGeometry args={[1, 1, 1]} />}
+                    {type === 'round' && <sphereGeometry args={[1, 8, 8]} />}
+                    {type === 'star' && <primitive object={tinyStarGeometry} attach="geometry" />}
+
+                    <meshStandardMaterial 
+                        toneMapped={false}
+                        emissive={emissiveOverride}
+                        emissiveIntensity={emissionIntensity} 
+                        color={colorOverride}
+                        roughness={0.2}
+                        metalness={0.9}
+                    />
+                </instancedMesh>
+            );
+        };
+
+        // 5. Floating Text
+        const FloatingWord = ({ targetPos, text, seed, isTreeShape }) => {
+            const textRef = useRef();
+            
+            useFrame((state, delta) => {
+                if (!textRef.current) return;
+                
+                const targetPosition = isTreeShape ? new THREE.Vector3(0, 0, 0) : new THREE.Vector3(...targetPos);
+                const targetScale = isTreeShape ? 0 : 1;
+                const speed = isTreeShape ? 2.5 : 1.5; 
+                
+                textRef.current.position.lerp(targetPosition, delta * speed);
+                const s = THREE.MathUtils.lerp(textRef.current.scale.x, targetScale, delta * speed);
+                textRef.current.scale.setScalar(s);
+                textRef.current.fillOpacity = s;
+                
+                if (!isTreeShape && textRef.current.fillOpacity > 0.1) {
+                    textRef.current.lookAt(state.camera.position);
+                    textRef.current.position.y += Math.sin(state.clock.elapsedTime + seed) * 0.005;
+                }
+            });
+
+            const fontUrl = "https://fonts.gstatic.com/s/greatvibes/v14/RWmMoKWR9v4ksMflq1LHgjczP5v5.woff";
+
+            return (
+                 <Text
+                    ref={textRef}
+                    font={fontUrl}
+                    fontSize={1.5 + Math.random()}
+                    anchorX="center"
+                    anchorY="middle"
+                    color={COLORS.snow}
+                    outlineWidth={0.02}
+                    outlineColor={COLORS.deepBlue}
+                >
+                    {text}
+                </Text>
+            );
+        };
+
+        const TextCloud = ({ isTreeShape }) => {
+            const words = useMemo(() => {
+                const arr = [];
+                for(let i=0; i<CONFIG.textCount; i++) {
+                    const txt = PHRASES[i % PHRASES.length];
+                    const r = CONFIG.scatterRadius * 0.8 + Math.random() * 15; 
+                    const theta = Math.random() * Math.PI * 2;
+                    const phi = Math.acos((Math.random() * 2) - 1);
+                    const x = r * Math.sin(phi) * Math.cos(theta);
+                    const y = r * Math.sin(phi) * Math.sin(theta);
+                    const z = r * Math.cos(phi);
+                    arr.push({ id: i, text: txt, targetPos: [x, y, z], seed: Math.random() * 100 });
+                }
+                return arr;
+            }, []);
+
+            return (
+                <group>
+                    {words.map((w) => <FloatingWord key={w.id} {...w} isTreeShape={isTreeShape} />)}
+                </group>
+            )
+        };
+
+        const Scene = ({ isTreeShape }) => {
+            return (
+                <>
+                    <PerspectiveCamera makeDefault position={[0, 2, 50]} fov={50} />
+                    <OrbitControls enablePan={false} enableZoom={true} minDistance={15} maxDistance={70} autoRotate={true} autoRotateSpeed={isTreeShape ? 1.0 : 0.3} maxPolarAngle={Math.PI / 1.5} />
+
+                    <ambientLight intensity={0.1} color={COLORS.midnight} />
+                    <spotLight position={[0, 50, 0]} intensity={100} color={COLORS.ice} angle={0.6} penumbra={1} />
+                    <pointLight position={[-20, 0, -20]} intensity={20} color={COLORS.deepBlue} />
+
+                    <Environment preset="city" />
+
+                    <group>
+                        <ShootingStars isTreeShape={isTreeShape} />
+                        <TopStar isTreeShape={isTreeShape} />
+                        
+                        <SpiralParticles isTreeShape={isTreeShape} type="line" />
+                        <SpiralParticles isTreeShape={isTreeShape} type="star" />
+                        
+                        {/* Split Cubes for distinct Emission */}
+                        <VolumeParticles 
+                            isTreeShape={isTreeShape} 
+                            type="cube" 
+                            colorOverride={COLORS.deepBlue} 
+                            emissiveOverride={COLORS.deepBlue} 
+                            particleCount={CONFIG.blueCubeCount}
+                            emissionIntensity={2.0} // Balance blue brightness
+                        />
+                        <VolumeParticles 
+                            isTreeShape={isTreeShape} 
+                            type="cube" 
+                            colorOverride={COLORS.gold} 
+                            emissiveOverride={COLORS.gold} 
+                            particleCount={CONFIG.goldCubeCount} 
+                            emissionIntensity={2.0} // Match blue brightness
+                        />
+                        
+                        <VolumeParticles 
+                            isTreeShape={isTreeShape} 
+                            type="round" 
+                            colorOverride={COLORS.snow} 
+                            emissiveOverride={COLORS.snow} 
+                            particleCount={CONFIG.roundCount} 
+                        />
+                        <VolumeParticles 
+                            isTreeShape={isTreeShape} 
+                            type="star" 
+                            colorOverride={COLORS.snow} 
+                            emissiveOverride={COLORS.snow} 
+                            particleCount={CONFIG.starCount} 
+                        />
+                        
+                        <TextCloud isTreeShape={isTreeShape} />
+                    </group>
+
+                    <Stars radius={100} depth={50} count={3000} factor={4} saturation={0} fade speed={0.5} />
+
+                    <EffectComposer disableNormalPass>
+                        <Bloom luminanceThreshold={0.2} mipmapBlur intensity={1.5} radius={0.5} />
+                        <Noise opacity={0.03} />
+                        <Vignette eskil={false} offset={0.1} darkness={0.8} />
+                    </EffectComposer>
+                </>
+            );
+        };
+
+        const App = () => {
+            const [isTreeShape, setIsTreeShape] = useState(false); 
+
+            const toggleState = () => {
+                setIsTreeShape(!isTreeShape);
+            };
+
+            return (
+                <div className="relative w-full h-full bg-slate-950">
+                    <Canvas 
+                        dpr={[1, 2]} 
+                        gl={{ antialias: false, toneMapping: THREE.ReinhardToneMapping, toneMappingExposure: 1.2 }}
+                    >
+                        <Suspense fallback={null}>
+                            <Scene isTreeShape={isTreeShape} />
+                        </Suspense>
+                    </Canvas>
+
+                    <div className="absolute top-0 left-0 w-full h-full pointer-events-none flex flex-col justify-between p-8 z-10">
+                        <div className="flex justify-between items-start fade-in">
+                            <div className="text-left">
+                                <h1 className="text-white text-2xl tracking-[0.3em] font-light uppercase border-b border-blue-400/30 pb-2 mb-2">
+                                    Wenwer's Blessing
+                                </h1>
+                                <p className="text-blue-200 text-xs tracking-widest uppercase opacity-70">
+                                    All I Want For Christmas Is You
+                                </p>
+                            </div>
+                        </div>
+                        
+                        <div className="w-full flex justify-center pb-12 fade-in pointer-events-auto">
+                            <button 
+                                onClick={toggleState}
+                                className="group relative px-12 py-4 bg-transparent overflow-hidden rounded-full transition-all duration-500 hover:scale-105 active:scale-95 cursor-pointer"
+                            >
+                                <div className="absolute inset-0 w-full h-full bg-gradient-to-r from-blue-900/60 to-slate-900/60 glass-panel rounded-full group-hover:opacity-90 transition-opacity"></div>
+                                <div className="absolute inset-0 w-full h-full border border-blue-400/40 rounded-full group-hover:border-blue-400/90 transition-colors shadow-[0_0_20px_rgba(56,189,248,0.2)] group-hover:shadow-[0_0_30px_rgba(56,189,248,0.5)]"></div>
+                                
+                                <span className="relative z-10 text-blue-50 font-serif tracking-[0.2em] uppercase text-sm group-hover:text-white transition-colors flex items-center gap-3">
+                                    {isTreeShape ? (
+                                        <><span>Merry Xmas</span><span className="text-[10px] opacity-60">///</span></>
+                                    ) : (
+                                        <><span>Love</span><span className="text-[10px] opacity-60">///</span></>
+                                    )}
+                                </span>
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-black/80 via-transparent to-black/50"></div>
+                </div>
+            );
+        };
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+<script type="module" src="/index.tsx"></script>
+</body>
+</html>
